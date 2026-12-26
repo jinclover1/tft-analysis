@@ -1,0 +1,7 @@
+# 측정 데이터와 결과 그림은 올리지 않음 (public repo)
+data/
+figures/
+*.xls
+*.xlsx
+__pycache__/
+.venv/
