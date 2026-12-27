@@ -7,6 +7,8 @@ TFT 전기적 파라미터 추출 (transfer curve, 선형 영역 측정용)
     - SS             : 노이즈 바닥을 뺀 구간의 최소값 + VTH 근처 값
     - Ion / Ioff
     - 히스테리시스 dVTH (reverse - forward)
+    - 결함 지표: 계면 트랩 밀도 Dit(SS 로부터), 갇힌 전하 dN(dVTH 로부터),
+                 이동도 감소율, OFF 노이즈 바닥, 측정 시작 과도전류 경고
 
 사용법
     python extract_params.py <xls 파일 또는 폴더> [출력 폴더]
@@ -66,6 +68,18 @@ VTH_FIT_HALF_WIDTH = 2.0
 
 # Ioff 정의: "min" (OFF 영역 최솟값) 또는 "mean_low" (가장 작은 10개 점의 평균)
 IOFF_METHOD = "min"
+
+# 측정 시작 과도전류 판정: forward 첫 점들과, 같은 VG 로 돌아온 reverse 마지막 점들의 |ID| 비가
+#   이 값보다 크면 "시작 과도전류" 로 표시 (전압을 처음 걸 때의 충전 전류. 소자 불량이 아님)
+TRANSIENT_POINTS = 3
+TRANSIENT_RATIO = 5
+
+
+# ============================================================
+# 물리 상수
+# ============================================================
+Q = 1.602e-19            # 기본 전하량 (C)
+KT_LN10 = 0.0596         # (kT/q)·ln10 at 300 K (V/dec) = SS 의 이론적 하한 (약 60 mV/dec)
 
 
 # ============================================================
@@ -210,6 +224,19 @@ def extract_sweep(sweep, dev):
     if not np.isnan(vg_ssmin) and abs(vg_ssmin - vth_sqrt) > 10:
         notes.append("SS_min far from VTH")
 
+    # --- 3-7. 결함 지표 ------------------------------------------------------
+    # (a) 계면 트랩 밀도 Dit (SS 로부터 어림)
+    #     SS = (kT/q)·ln10·(1 + q·Dit/Ci)  ->  Dit = (Ci/q)·(SS/(kT/q·ln10) - 1)
+    #     단위: Ci[F/cm^2]/q[C] = 1/(V·cm^2) = 1/(eV·cm^2)
+    #     * 트랩을 전부 계면 탓으로 보고, 공핍층 커패시턴스를 무시한 "최대치" 어림값
+    dit = ci / Q * (ss_min / KT_LN10 - 1) if not np.isnan(ss_min) else np.nan
+
+    # (b) 이동도 감소율: ON 쪽 끝 VG 에서의 이동도 / 최대 이동도
+    #     1 에 가까우면 이상적, 작을수록 게이트를 더 걸 때 이동도가 많이 떨어짐
+    #     (접촉저항, 표면 산란 등의 신호)
+    i_on = int(np.argmax(sign * vg))                 # ON 쪽 끝 점의 index
+    mu_drop = mu_s[i_on] / mu_s[i_mu]
+
     result = {
         "mu1_max [cm2/Vs]": mu1,
         "mu1 @VG [V]": vg_mu1,
@@ -223,6 +250,9 @@ def extract_sweep(sweep, dev):
         "Ion [A]": ion,
         "Ioff [A]": ioff,
         "Ion/Ioff": on_off,
+        "noise floor [A]": noise_floor,
+        "Dit_max [1/eVcm2]": dit,
+        "mu(ON end)/mu_max": mu_drop,
         "note": "; ".join(notes),
     }
     # 그림 그릴 때 필요한 중간값
@@ -308,8 +338,24 @@ def analyze_file(path, yaml_path, outdir):
 
     # 히스테리시스: reverse VTH - forward VTH (ppt 방식 VTH 기준)
     dvth = vth["reverse"] - vth["forward"]
+    # 갇힌 전하 밀도 어림값: dN = Ci·|dVTH| / q  (cm^-2)
+    #   VTH 가 dVTH 만큼 움직이려면 Ci·dVTH 만큼의 전하가 계면/절연막에 갇혀 있어야 함
+    dn = dev["Ci"] * 1e-9 * abs(dvth) / Q
+
+    # 측정 시작 과도전류 확인
+    #   forward 는 OFF 쪽 VG 에서 시작하고 reverse 는 같은 VG 로 돌아와 끝남.
+    #   같은 VG 인데 시작할 때만 전류가 훨씬 크면 -> 소자 특성이 아니라 처음 전압을 걸 때의 충전 전류
+    n = TRANSIENT_POINTS
+    start = fwd["ABSID"].to_numpy()[:n].mean()
+    end = rev["ABSID"].to_numpy()[-n:].mean()
+    transient = start / end > TRANSIENT_RATIO
+
     for row in rows:
         row["dVTH (rev-fwd) [V]"] = dvth
+        row["trapped charge dN [1/cm2]"] = dn
+        row["start/end |ID| ratio"] = start / end
+        if transient:
+            row["note"] = "; ".join(x for x in (row["note"], "start transient (not device)") if x)
     return rows
 
 
@@ -359,6 +405,10 @@ def main():
         print(res[["file", "sweep", "mu1_max [cm2/Vs]", "mu2_fit [cm2/Vs]", "VTH_sqrt [V]",
                    "VTH_lin [V]", "SS_min [V/dec]", "SS@VTH [V/dec]", "Ion/Ioff",
                    "dVTH (rev-fwd) [V]", "note"]].to_string(index=False))
+        print("\n=== 결함 지표 (forward) ===")
+        print(res[res["sweep"] == "forward"][["file", "SS_min [V/dec]", "Dit_max [1/eVcm2]",
+                   "dVTH (rev-fwd) [V]", "trapped charge dN [1/cm2]", "mu(ON end)/mu_max",
+                   "noise floor [A]", "start/end |ID| ratio"]].to_string(index=False))
 
     compare_with_ppt(res, here / "reference_ppt.csv")
 
