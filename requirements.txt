@@ -3,3 +3,4 @@ xlrd
 openpyxl
 matplotlib
 numpy
+pyyaml
