@@ -34,7 +34,7 @@ import warnings
 warnings.filterwarnings("ignore", category=np.exceptions.RankWarning)
 
 # 데이터 읽기 / sweep 분리는 플로팅 코드와 같은 함수를 재사용
-from plot_transfer import load_transfer, split_sweep
+from plot_transfer import load_transfer, split_sweep, split_by_vd, is_transfer
 
 
 # ============================================================
@@ -237,6 +237,21 @@ def extract_sweep(sweep, dev):
     i_on = int(np.argmax(sign * vg))                 # ON 쪽 끝 점의 index
     mu_drop = mu_s[i_on] / mu_s[i_mu]
 
+    # (c) 게이트 누설: 게이트 전류(IG) 열이 있을 때만
+    #     OFF 전류가 |IG| 와 비슷하거나 작으면, 측정된 OFF 전류는 채널이 아니라 게이트 누설(또는 장비 한계)
+    #     -> 이때 Ion/Ioff 와 SS 는 소자 본래 값보다 나쁘게(과소평가) 나옴
+    # (d) 이동도가 ON 쪽 끝까지 거의 안 떨어지면(최대의 95% 이상) 측정 범위 안에서 최대값에 못 도달한 것
+    #     -> 이동도 최대값 과소평가, 그 점에서 그은 sqrt 접선 VTH 도 부정확
+    if mu_drop > 0.95 and "mu max at sweep edge" not in notes:
+        notes.append("mu still rising at ON end")
+
+    if "GateI" in s.columns:
+        ig_med = float(np.median(np.abs(s["GateI"].to_numpy())))
+        if ioff < 3 * ig_med:
+            notes.append("Ioff limited by gate leakage")
+    else:
+        ig_med = np.nan
+
     result = {
         "mu1_max [cm2/Vs]": mu1,
         "mu1 @VG [V]": vg_mu1,
@@ -251,6 +266,7 @@ def extract_sweep(sweep, dev):
         "Ioff [A]": ioff,
         "Ion/Ioff": on_off,
         "noise floor [A]": noise_floor,
+        "|IG| median [A]": ig_med,
         "Dit_max [1/eVcm2]": dit,
         "mu(ON end)/mu_max": mu_drop,
         "note": "; ".join(notes),
@@ -325,37 +341,49 @@ def analyze_file(path, yaml_path, outdir):
     name = Path(path).stem
     dev = load_device_info(name, yaml_path)
     df = load_transfer(path)
-    fwd, rev = split_sweep(df)                       # 측정 순서상 앞쪽 = forward (OFF -> ON)
+    groups = split_by_vd(df)                         # VD 를 바꿔 여러 번 측정했으면 VD 별로 따로 분석
 
     rows = []
-    vth = {}
-    for sweep_name, sweep in (("forward", fwd), ("reverse", rev)):
-        r, d = extract_sweep(sweep, dev)
-        plot_params(name, sweep_name, r, d, outdir)
-        vth[sweep_name] = r["VTH_sqrt [V]"]
-        rows.append({"file": name, "sweep": sweep_name, "type": dev["type"],
-                     "L [um]": dev["L"], "W [um]": dev["W"], "Ci [nF/cm2]": dev["Ci"], **r})
+    for vd, g in groups:
+        fwd, rev = split_sweep(g)                    # 측정 순서상 앞쪽 = forward
+        # 한 방향 sweep 이면 reverse 가 없음 -> forward 만 분석
+        sweeps = [("forward", fwd)] + ([("reverse", rev)] if len(rev) > 5 else [])
+        # VD 가 여러 개면 그림 파일 이름에 VD 를 붙여서 구분
+        tag = f"{name}_VD{vd:+g}" if len(groups) > 1 else name
 
-    # 히스테리시스: reverse VTH - forward VTH (ppt 방식 VTH 기준)
-    dvth = vth["reverse"] - vth["forward"]
-    # 갇힌 전하 밀도 어림값: dN = Ci·|dVTH| / q  (cm^-2)
-    #   VTH 가 dVTH 만큼 움직이려면 Ci·dVTH 만큼의 전하가 계면/절연막에 갇혀 있어야 함
-    dn = dev["Ci"] * 1e-9 * abs(dvth) / Q
+        vd_rows = []
+        vth = {}
+        for sweep_name, sweep in sweeps:
+            r, d = extract_sweep(sweep, dev)
+            plot_params(tag, sweep_name, r, d, outdir)
+            vth[sweep_name] = r["VTH_sqrt [V]"]
+            vd_rows.append({"file": name, "VD [V]": vd, "sweep": sweep_name, "type": dev["type"],
+                            "L [um]": dev["L"], "W [um]": dev["W"], "Ci [nF/cm2]": dev["Ci"], **r})
 
-    # 측정 시작 과도전류 확인
-    #   forward 는 OFF 쪽 VG 에서 시작하고 reverse 는 같은 VG 로 돌아와 끝남.
-    #   같은 VG 인데 시작할 때만 전류가 훨씬 크면 -> 소자 특성이 아니라 처음 전압을 걸 때의 충전 전류
-    n = TRANSIENT_POINTS
-    start = fwd["ABSID"].to_numpy()[:n].mean()
-    end = rev["ABSID"].to_numpy()[-n:].mean()
-    transient = start / end > TRANSIENT_RATIO
+        if "reverse" in vth:
+            # 히스테리시스: reverse VTH - forward VTH (ppt 방식 VTH 기준)
+            dvth = vth["reverse"] - vth["forward"]
+            # 갇힌 전하 밀도 어림값: dN = Ci·|dVTH| / q  (cm^-2)
+            #   VTH 가 dVTH 만큼 움직이려면 Ci·dVTH 만큼의 전하가 계면/절연막에 갇혀 있어야 함
+            dn = dev["Ci"] * 1e-9 * abs(dvth) / Q
 
-    for row in rows:
-        row["dVTH (rev-fwd) [V]"] = dvth
-        row["trapped charge dN [1/cm2]"] = dn
-        row["start/end |ID| ratio"] = start / end
-        if transient:
-            row["note"] = "; ".join(x for x in (row["note"], "start transient (not device)") if x)
+            # 측정 시작 과도전류 확인
+            #   forward 는 OFF 쪽 VG 에서 시작하고 reverse 는 같은 VG 로 돌아와 끝남.
+            #   같은 VG 인데 시작할 때만 전류가 훨씬 크면 -> 소자 특성이 아니라 처음 전압을 걸 때의 충전 전류
+            n = TRANSIENT_POINTS
+            start = fwd["ABSID"].to_numpy()[:n].mean()
+            end = rev["ABSID"].to_numpy()[-n:].mean()
+            ratio = start / end
+        else:
+            dvth = dn = ratio = np.nan               # 한 방향 sweep 은 히스테리시스를 알 수 없음
+
+        for row in vd_rows:
+            row["dVTH (rev-fwd) [V]"] = dvth
+            row["trapped charge dN [1/cm2]"] = dn
+            row["start/end |ID| ratio"] = ratio
+            if ratio > TRANSIENT_RATIO:
+                row["note"] = "; ".join(x for x in (row["note"], "start transient (not device)") if x)
+        rows += vd_rows
     return rows
 
 
@@ -370,7 +398,9 @@ def compare_with_ppt(res, ref_path):
     f["file"] = f["file"].astype(str)
     cmp = ref.merge(f[["file", "mu1_max [cm2/Vs]", "mu2_fit [cm2/Vs]", "SS_min [V/dec]",
                        "SS@VTH [V/dec]", "VTH_sqrt [V]", "VTH_lin [V]", "Ion/Ioff"]],
-                    on="file", how="left")
+                    on="file", how="inner")
+    if cmp.empty:                                    # 분석한 파일 중 ppt 예시 파일이 없으면 생략
+        return
     print("\n=== ppt 예시값 vs 이 코드 (forward sweep) ===")
     with pd.option_context("display.width", 200, "display.max_columns", 30,
                            "display.float_format", "{:.3g}".format):
@@ -390,9 +420,13 @@ def main():
     here = Path(__file__).resolve().parent
     yaml_path = here / "devices.yaml"
 
-    files = sorted(src.glob("*.xls*")) if src.is_dir() else [src]
+    files = (sorted(list(src.glob("*.xls*")) + list(src.glob("*.csv")))
+             if src.is_dir() else [src])
     rows = []
     for fp in files:
+        if not is_transfer(load_transfer(fp)):
+            print("skip (output curve 파일 -> plot_output.py 사용):", fp.name)
+            continue
         rows += analyze_file(fp, yaml_path, outdir)
         print("done:", fp.name)
 
@@ -402,13 +436,13 @@ def main():
 
     with pd.option_context("display.width", 200, "display.max_columns", 30,
                            "display.float_format", "{:.3g}".format):
-        print(res[["file", "sweep", "mu1_max [cm2/Vs]", "mu2_fit [cm2/Vs]", "VTH_sqrt [V]",
+        print(res[["file", "VD [V]", "sweep", "mu1_max [cm2/Vs]", "mu2_fit [cm2/Vs]", "VTH_sqrt [V]",
                    "VTH_lin [V]", "SS_min [V/dec]", "SS@VTH [V/dec]", "Ion/Ioff",
                    "dVTH (rev-fwd) [V]", "note"]].to_string(index=False))
         print("\n=== 결함 지표 (forward) ===")
-        print(res[res["sweep"] == "forward"][["file", "SS_min [V/dec]", "Dit_max [1/eVcm2]",
+        print(res[res["sweep"] == "forward"][["file", "VD [V]", "SS_min [V/dec]", "Dit_max [1/eVcm2]",
                    "dVTH (rev-fwd) [V]", "trapped charge dN [1/cm2]", "mu(ON end)/mu_max",
-                   "noise floor [A]", "start/end |ID| ratio"]].to_string(index=False))
+                   "noise floor [A]", "|IG| median [A]", "start/end |ID| ratio"]].to_string(index=False))
 
     compare_with_ppt(res, here / "reference_ppt.csv")
 

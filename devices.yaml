@@ -31,3 +31,11 @@ devices:
     W: 25
     Ci: 34
     type: n
+
+  # 다른 실험수업에서 직접 만든 IGZO 소자 (파일 이름의 w20_l20 = W 20 um, L 20 um)
+  # Ci 는 아직 모름 -> 34 nF/cm^2 (100 nm SiO2 가정) 으로 임시 입력. 실제 절연막 두께로 고칠 것
+  "IGZO_w20_l20_transfer6":
+    L: 20
+    W: 20
+    Ci: 34
+    type: n

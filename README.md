@@ -32,10 +32,23 @@ python extract_params.py data results
 - 계산 기준(미분 방식, 노이즈 바닥, 스무딩, 피팅 범위 등)은 `extract_params.py` 맨 위 "분석 옵션" 에서 수정
 - `reference_ppt.csv` 가 있으면 조교님 ppt 예시값과 비교표를 같이 출력
 
+## Output curve
+
+```bash
+python plot_output.py data figures
+```
+
+- VG 별 ID–VD (선형/로그) + 게이트 전류 |IG| 그림, VG 별 채널 저항 Ron 표 출력
+- 입력: `VD(V), ID(A), VG(V), IG(A)` 열이 있는 csv
+
 ## 입력 형식
 
-`Data` 시트에 `GateV`, `DrainI`, `DrainV` 열이 있는 Keithley KTEI 내보내기 파일.
-이중 sweep 은 VG 반환점에서 자동으로 forward / reverse 로 나눔.
+- Keithley KTEI `.xls`: `Data` 시트에 `GateV`, `DrainI`, `DrainV` 열
+- `.csv`: `VG(V), ID(A), VD(V), IG(A)` 형식 (괄호 안 단위는 무시)
+- 이중 sweep 은 VG 반환점에서 forward / reverse 로 나누고, 한 방향 sweep 은 forward 만 분석
+- 한 파일에 VD 를 바꿔 여러 번 측정했으면 VD 별로 따로 분석
+- 폴더 안에 transfer 와 output 파일이 섞여 있어도 자동으로 구분 (output 은 `plot_output.py` 로)
+- 새 소자는 `devices.yaml` 에 파일 이름(확장자 제외)으로 L, W, Ci, type 을 추가해야 함 (없으면 default = p형)
 
 ## 주의
 
