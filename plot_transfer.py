@@ -15,7 +15,9 @@ TFT transfer curve 플로팅 (Keithley 4200 .xls 내보내기 형식)
 필요 패키지:  pip install pandas xlrd matplotlib
 (.xls 는 xlrd 가, .xlsx 는 openpyxl 이 필요)
 """
+import os
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +27,12 @@ import matplotlib.pyplot as plt
 
 def load_transfer(path):
     """'Data' 시트에서 GateV, DrainI, DrainV 를 읽어 DataFrame 으로 반환."""
-    df = pd.read_excel(path, sheet_name="Data")
+    # Keithley .xls 는 파일 구조가 약간 비표준이라 xlrd 가 "OLE2 inconsistency" 경고를 찍고,
+    # 최신 pandas 는 xlrd 엔진이 곧 없어진다는 경고를 찍음. 둘 다 결과에는 영향 없어서 숨김.
+    with open(os.devnull, "w") as devnull, warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        df = pd.read_excel(path, sheet_name="Data", engine="xlrd",
+                           engine_kwargs={"logfile": devnull})
     # Keithley 파일은 'Time' 열이 여러 개라 pandas 가 Time.1, Time.2 로 바꿈. 필요한 열만 씀.
     df = df[["GateV", "DrainI", "DrainV"]].dropna()
     df["ABSID"] = df["DrainI"].abs()
