@@ -5,4 +5,5 @@ figures/
 *.xlsx
 __pycache__/
 .venv/
-reference_ppt.csv   # 조교님 ppt 예시값 (public repo 라 제외)
+# 조교님 ppt 예시값 (public repo 라 제외)
+reference_ppt.csv
