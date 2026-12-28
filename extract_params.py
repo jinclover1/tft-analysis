@@ -66,8 +66,12 @@ FIT_GM_FRACTION = 0.8
 #   (ppt 결과에서 Origin 으로 몇 점을 피팅한 것과 비슷하게 하기 위함)
 VTH_FIT_HALF_WIDTH = 2.0
 
-# Ioff 정의: "min" (OFF 영역 최솟값) 또는 "mean_low" (가장 작은 10개 점의 평균)
-IOFF_METHOD = "min"
+# Ioff 정의 (2026-12-28 민감도 실험으로 "median_low" 로 결정)
+#   "median_low": 가장 작은 NOISE_FLOOR_POINTS(15)개 |ID| 의 중앙값  <- 기본값
+#                 SS 에서 쓰는 노이즈 바닥과 같은 정의라 일관됨. 노이즈로 우연히 낮게 찍힌 점에 안 끌려감.
+#   "min"       : 최솟값 한 점. 튀는 점을 골라 On/Off 를 최대 ~9배 과대평가했음 (Sample 1)
+#   "mean_low"  : 가장 작은 10개 점의 평균
+IOFF_METHOD = "median_low"
 
 # 측정 시작 과도전류 판정: forward 첫 점들과, 같은 VG 로 돌아온 reverse 마지막 점들의 |ID| 비가
 #   이 값보다 크면 "시작 과도전류" 로 표시 (전압을 처음 걸 때의 충전 전류. 소자 불량이 아님)
@@ -142,7 +146,9 @@ def extract_sweep(sweep, dev):
     # Ion : ON 쪽 끝 VG 에서의 |ID|  (p형이면 가장 음의 VG, n형이면 가장 양의 VG)
     ion = idd[np.argmax(sign * vg)]
     # Ioff: OFF 영역 전류
-    if IOFF_METHOD == "mean_low":
+    if IOFF_METHOD == "median_low":
+        ioff = np.median(np.sort(idd)[:NOISE_FLOOR_POINTS])
+    elif IOFF_METHOD == "mean_low":
         ioff = np.mean(np.sort(idd)[:10])
     else:
         ioff = idd.min()
